@@ -21769,4 +21769,65 @@ if (typeof globalThis.__obscura_snapshot_compile === 'function') {
   ]);
 }
 
+/* ===== Builtin names and navigator own properties (issue #1756) ===== */
+
+// Chrome gives every builtin function a non-empty `name` matching the global it
+// is installed as. Several globals here are assigned wrapped arrow functions or
+// class expressions, which leaves `name` empty, so Function.prototype.toString
+// masks them as `function () { [native code] }` with no name: a tell. Name them
+// after their global property. Hide-listed internals are skipped; pages are not
+// supposed to see those names at all.
+(function _nameNativeGlobals() {
+  const hidden = new Set(globalThis.__obscura_hide_list || []);
+  const names = Object.getOwnPropertyNames(globalThis);
+  for (let i = 0; i < names.length; i++) {
+    const key = names[i];
+    if (hidden.has(key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+    const value = desc && desc.value;
+    if (typeof value !== 'function' || value.name !== '') continue;
+    try {
+      Object.defineProperty(value, 'name', { value: key, configurable: true });
+    } catch (e) {}
+  }
+})();
+
+// Chrome keeps every navigator member on Navigator.prototype; own properties on
+// the navigator instance are a bot tell. The fingerprint getters already live on
+// the prototype hop above, but the literal members and later assignments
+// (`navigator.mediaCapabilities = ...`) are own data properties. Move what is
+// left onto the hop: methods stay methods, data values become enumerable getters
+// so reads and `in` keep working while the instance stays clean.
+(function _moveNavigatorMembersToPrototype() {
+  const nav = globalThis.navigator;
+  if (!nav) return;
+  const proto = Object.getPrototypeOf(nav);
+  if (!proto || proto === Object.prototype) return;
+  const keys = Object.getOwnPropertyNames(nav);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const desc = Object.getOwnPropertyDescriptor(nav, key);
+    if (!desc || !desc.configurable) continue;
+    if (desc.get || desc.set) {
+      Object.defineProperty(proto, key, desc);
+    } else if (typeof desc.value === 'function') {
+      _markNative(desc.value);
+      Object.defineProperty(proto, key, {
+        value: desc.value, writable: true, enumerable: true, configurable: true,
+      });
+    } else {
+      const value = desc.value;
+      const getter = function() { return value; };
+      try {
+        Object.defineProperty(getter, 'name', { value: 'get ' + key, configurable: true });
+      } catch (e) {}
+      _markNativeGetter(getter, key);
+      Object.defineProperty(proto, key, {
+        get: getter, set: undefined, enumerable: true, configurable: true,
+      });
+    }
+    delete nav[key];
+  }
+})();
+
 })();
